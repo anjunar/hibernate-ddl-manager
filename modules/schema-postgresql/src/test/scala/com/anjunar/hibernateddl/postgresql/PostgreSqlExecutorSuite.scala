@@ -722,6 +722,51 @@ class PostgreSqlExecutorSuite extends TestPostgres:
     }
   }
 
+  test("deparsed and restored column and named table checks preserve history and validation") {
+    withDatabase { ds =>
+      val model = checkedUsers.copy(tables =
+        checkedUsers.tables.map(_.copy(checks =
+          Vector(
+            TableCheck(SqlIdentifier("status_table_check"), "status IN ('NEW', 'ACTIVE')")
+          )
+        ))
+      )
+      fixture(ds, model)
+      val definitions = Using.resource(ds.getConnection) { connection =>
+        Using.resource(connection.createStatement()) { statement =>
+          Using.resource(statement.executeQuery(
+            "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='public.users'::regclass AND contype='c'"
+          )) { rows =>
+            val found = Vector.newBuilder[(String, String)]
+            while rows.next() do found += rows.getString(1) -> rows.getString(2)
+            found.result()
+          }
+        }
+      }
+      def quoted(name: String) = "\"" + name.replace("\"", "\"\"") + "\""
+      definitions.foreach { (name, definition) =>
+        execute(
+          ds,
+          s"ALTER TABLE public.users DROP CONSTRAINT ${quoted(name)}, ADD CONSTRAINT ${quoted(name)} $definition"
+        )
+      }
+      assertEquals(executor.migrate(ds, model).status, MigrationStatus.AlreadyApplied)
+      assertEquals(revisions(ds), "1")
+      intercept[SQLException](execute(ds, "UPDATE public.users SET status='GONE'"))
+      val extended = model.copy(tables =
+        model.tables.map(table =>
+          table.copy(columns =
+            table.columns :+
+              ColumnModel(SchemaId("AFTER_RESTORE"), SqlIdentifier("after_restore"), SqlType.Text)
+          )
+        )
+      )
+      assertEquals(executor.migrate(ds, extended).status, MigrationStatus.Applied)
+      assertEquals(executor.migrate(ds, extended).status, MigrationStatus.AlreadyApplied)
+      assertEquals(revisions(ds), "2")
+    }
+  }
+
   test("missing, foreign, NOT VALID and changed check constraints block the start, also under their own name") {
     val statusName = PostgreSqlDialect.checkName(status.id, status.check.get).value
     val levelName = PostgreSqlDialect.checkName(level.id, level.check.get).value

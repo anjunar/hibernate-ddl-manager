@@ -5,7 +5,7 @@ renames because every table and column carries a stable ID.
 
 | Version | Platform | Scala | License |
 | --- | --- | --- | --- |
-| 1.2.0 | JVM | 3.9 | MIT |
+| 1.2.1-SNAPSHOT | JVM | 3.9 | MIT |
 
 Documentation: [English](https://docs.anjunar.com/en/hibernate-ddl-manager) · [Deutsch](https://docs.anjunar.com/de/hibernate-ddl-manager)
 Website: [English](https://anjunar.com/en/hibernate-ddl-manager) · [Deutsch](https://anjunar.com/de/hibernate-ddl-manager)
@@ -16,14 +16,14 @@ Website: [English](https://anjunar.com/en/hibernate-ddl-manager) · [Deutsch](ht
 JDBC driver. The artifacts are built with Scala 3.9 for Java 17 or newer, so a Scala project needs Scala 3.9 or later.
 
 ```scala
-libraryDependencies += "com.anjunar.hibernateddl" %% "schema-integration" % "1.2.0"
+libraryDependencies += "com.anjunar.hibernateddl" %% "schema-integration" % "1.2.1-SNAPSHOT"
 ```
 
 ```xml
 <dependency>
   <groupId>com.anjunar.hibernateddl</groupId>
   <artifactId>schema-integration_3</artifactId>
-  <version>1.2.0</version>
+  <version>1.2.1-SNAPSHOT</version>
 </dependency>
 ```
 

@@ -148,7 +148,7 @@ object PostgreSqlMigrationBackend extends TransactionalMigrationBackend with Pre
                       }
                     ) ++ table.checks.map(check => (check.name.value, None))
                     val expectedDefinitions =
-                      if wanted.nonEmpty then checkDefinitions(connection, table) else Map.empty[String, String]
+                      if wanted.nonEmpty then checkDefinitions(connection, table) else Map.empty[String, Vector[String]]
                     val actual = query(
                       connection,
                       """SELECT k.conname, k.convalidated, pg_catalog.pg_get_constraintdef(k.oid) AS definition,
@@ -176,11 +176,11 @@ object PostgreSqlMigrationBackend extends TransactionalMigrationBackend with Pre
                         val sameName = actual.find(_.name == name)
                         val candidates = sameName.toVector ++ actual.filter(check =>
                           check.name != name && !claimed(check.name) && check.validated &&
-                            check.definition == definition.get && columns.forall(_ == check.columns)
+                            definition.get.contains(check.definition) && columns.forall(_ == check.columns)
                         )
                         candidates match
                           case Vector(check)
-                              if check.validated && check.definition == definition.get &&
+                              if check.validated && definition.get.contains(check.definition) &&
                                 columns.forall(_ == check.columns) =>
                             claimed += check.name
                             if check.name != name then
@@ -852,7 +852,7 @@ object PostgreSqlMigrationBackend extends TransactionalMigrationBackend with Pre
     val tableChecks = expected.checks.map(check => check.name.value -> check).toMap
     val expectedDefinitions = mode match
       case CheckMode.Probe if checked.nonEmpty || tableChecks.nonEmpty => checkDefinitions(connection, expected)
-      case _                                                           => Map.empty[String, String]
+      case _                                                           => Map.empty[String, Vector[String]]
     val actualChecks = query(
       connection,
       """SELECT k.conname, k.convalidated, pg_catalog.pg_get_constraintdef(k.oid) AS definition,
@@ -874,9 +874,9 @@ object PostgreSqlMigrationBackend extends TransactionalMigrationBackend with Pre
         (tableChecks.get(name) match
           case Some(_) if !validated => Vector.empty
           case Some(_)               => mode match
-              case CheckMode.Probe if !expectedDefinitions.get(name).contains(definition) =>
+              case CheckMode.Probe if !expectedDefinitions.get(name).exists(_.contains(definition)) =>
                 Vector(s"Database drift: check constraint ${quoted(name)} of $display is $definition; " +
-                  s"expected ${expectedDefinitions.getOrElse(name, "a definition PostgreSQL did not produce")}.")
+                  s"expected ${expectedDefinitions.get(name).map(_.mkString(" or ")).getOrElse("a definition PostgreSQL did not produce")}.")
               case CheckMode.Probe                 => Vector.empty
               case CheckMode.Structural(undecided) =>
                 undecided +=
@@ -890,9 +890,9 @@ object PostgreSqlMigrationBackend extends TransactionalMigrationBackend with Pre
                   s"${columns.map(quoted).mkString("(", ", ", ")")}; expected (${quoted(column)}).")
               case Some(_) if !validated => Vector.empty
               case Some(_)               => mode match
-                  case CheckMode.Probe if !expectedDefinitions.get(name).contains(definition) =>
+                  case CheckMode.Probe if !expectedDefinitions.get(name).exists(_.contains(definition)) =>
                     Vector(s"Database drift: check constraint ${quoted(name)} of $display is $definition; " +
-                      s"expected ${expectedDefinitions.getOrElse(name, "a definition PostgreSQL did not produce")}.")
+                      s"expected ${expectedDefinitions.get(name).map(_.mkString(" or ")).getOrElse("a definition PostgreSQL did not produce")}.")
                   case CheckMode.Probe                 => Vector.empty
                   case CheckMode.Structural(undecided) =>
                     val column = byName(name)
@@ -915,16 +915,29 @@ object PostgreSqlMigrationBackend extends TransactionalMigrationBackend with Pre
   /** The canonical definitions of the model's column and table checks, by constraint name, from a
     * temporary probe table that exists only during this call.
     */
-  private def checkDefinitions(connection: Connection, model: TableModel): Map[String, String] =
+  private def checkDefinitions(connection: Connection, model: TableModel): Map[String, Vector[String]] =
     val probe = SqlIdentifier("hibernate_ddl_check_probe")
     execute(connection, PostgreSqlDialect.checkProbe(probe, model))
+    def definitions() = query(
+      connection,
+      """SELECT k.conname, pg_catalog.pg_get_constraintdef(k.oid) AS definition
+        |FROM pg_catalog.pg_constraint k
+        |WHERE k.conrelid = pg_catalog.to_regclass('pg_temp.hibernate_ddl_check_probe') AND k.contype = 'c'""".stripMargin
+    )(_ => ())(row => row.getString("conname") -> row.getString("definition")).toMap
     try
-      query(
-        connection,
-        """SELECT k.conname, pg_catalog.pg_get_constraintdef(k.oid) AS definition
-          |FROM pg_catalog.pg_constraint k
-          |WHERE k.conrelid = pg_catalog.to_regclass('pg_temp.hibernate_ddl_check_probe') AND k.contype = 'c'""".stripMargin
-      )(_ => ())(row => row.getString("conname") -> row.getString("definition")).toMap
+      val original = definitions()
+      // pg_dump emits PostgreSQL's deparsed expression. Parsing that expression again can
+      // move varchar-to-text casts from the array onto its elements. Ask the same server
+      // for both equivalent forms, using only the model's checks on the temporary table.
+      original.foreach { (name, definition) =>
+        execute(
+          connection,
+          s"ALTER TABLE pg_temp.${quoted(probe.value)} DROP CONSTRAINT ${quoted(name)}, " +
+            s"ADD CONSTRAINT ${quoted(name)} $definition"
+        )
+      }
+      val restored = definitions()
+      original.map((name, definition) => name -> Vector(definition, restored(name)).distinct)
     finally execute(connection, s"DROP TABLE pg_temp.${quoted(probe.value)}")
 
   /** A plain index as the catalog shows it: every index of the table that neither belongs to the

@@ -22,6 +22,7 @@ private[postgresql] object PostgreSqlCheckDefinitions:
   private val Range = s"""CHECK \\(\\(\\($Name >= $Whole\\) AND \\($Name <= $Whole\\)\\)\\)""".r
   private val Single = s"""CHECK \\(\\($Name (?:>|>=|<|<=|=|<>) (?:$Whole)\\)\\)""".r
   private val VarcharAny = s"""CHECK \\(\\(\\($Name\\)::text = ANY \\(\\(ARRAY\\[(.*)\\]\\)::text\\[\\]\\)\\)\\)""".r
+  private val RestoredVarcharAny = s"""CHECK \\(\\(\\($Name\\)::text = ANY \\(ARRAY\\[(.*)\\]\\)\\)\\)""".r
   private val VarcharOne = s"""CHECK \\(\\(\\($Name\\)::text = $Literal::text\\)\\)""".r
   private val PlainAny = s"""CHECK \\(\\($Name = ANY \\(ARRAY\\[(.*)\\]\\)\\)\\)""".r
   private val PlainOne = s"""CHECK \\(\\($Name = $Literal::(text|bpchar)\\)\\)""".r
@@ -35,6 +36,12 @@ private[postgresql] object PostgreSqlCheckDefinitions:
         Some(unquote(name) -> ColumnCheck.Range(Long.MinValue, Long.MinValue))
       case (SqlType.Varchar(_), VarcharAny(name, items)) =>
         literals(items, "character varying").map(unquote(name) -> ColumnCheck.AllowedValues(_))
+      case (SqlType.Varchar(_), RestoredVarcharAny(name, items)) =>
+        val Item = s"""\\($Literal::character varying\\)::text(?:, |$$)""".r
+        val found = Item.findAllMatchIn(items).toVector
+        Option.when(found.nonEmpty && found.map(_.matched).mkString == items)(
+          unquote(name) -> ColumnCheck.AllowedValues(found.map(m => unescape(m.group(1))))
+        )
       case (SqlType.Varchar(_), VarcharOne(name, value)) =>
         Some(unquote(name) -> ColumnCheck.AllowedValues(Vector(unescape(value))))
       case (SqlType.Text, PlainAny(name, items)) =>

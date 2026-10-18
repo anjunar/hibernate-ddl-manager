@@ -52,6 +52,21 @@ class PostgreSqlCheckDefinitionsSuite extends FunSuite:
     )
   }
 
+  test("restored varchar arrays retain their exact column, values, order and casts") {
+    val definition =
+      "CHECK (((v)::text = ANY (ARRAY[('A'::character varying)::text, ('it''s'::character varying)::text])))"
+    assertEquals(compare(definition, column("v", SqlType.Varchar(10)), values), Comparison.Equal)
+    assertEquals(compare(definition, column("other", SqlType.Varchar(10)), values), Comparison.Different(definition))
+    assertEquals(
+      compare(definition, column("v", SqlType.Varchar(10)), ColumnCheck.AllowedValues(Vector("A", "B"))),
+      Comparison.Different(definition)
+    )
+    assertEquals(
+      compare(definition.replace("character varying", "text"), column("v", SqlType.Varchar(10)), values),
+      Comparison.Undecidable
+    )
+  }
+
   test("forms it does not know are undecidable") {
     Vector(
       ("CHECK ((score > 0) OR (score IS NULL))", column("score", SqlType.Integer), ColumnCheck.Range(1, 10)),
